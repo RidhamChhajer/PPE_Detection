@@ -1,0 +1,36 @@
+name: Build Windows installer candidate
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PPE_RELEASE_PUBLIC_KEY: ${{ vars.PPE_RELEASE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install torch==2.9.1 torchvision==0.24.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -r requirements.lock.txt -r requirements-dev.txt
+      - run: python tools/download_models.py
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run build
+      - run: python -m pytest
+        env:
+          PPE_DATA_ROOT: ${{ runner.temp }}\ppe-test-data
+      - name: Compile unsigned QA installer
+        shell: pwsh
+        run: |
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $iscc)) { throw 'Install an approved Inno Setup compiler on the Windows build machine.' }
+          python tools/build_installer.py --iscc $iscc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PPE-Detection-unsigned-QA-installer
+          path: dist/PPE_Detection_Setup.exe

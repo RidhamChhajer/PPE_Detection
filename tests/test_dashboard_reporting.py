@@ -1,6 +1,4 @@
-import io
-import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from fastapi.testclient import TestClient
 
 from app.audit import AuditStore
@@ -37,6 +35,40 @@ def test_pdf_generation_returns_valid_pdf_stream(tmp_path):
     assert isinstance(pdf_bytes, bytes)
     assert len(pdf_bytes) > 500
     assert pdf_bytes.startswith(b"%PDF")
+
+
+def test_unknown_frames_and_empty_days_never_report_compliance(tmp_path):
+    store = AuditStore(tmp_path / "audit.db")
+    today = datetime.now().strftime("%Y-%m-%d")
+    assert not store.record("upper", {}, [])
+    summary = store.get_daily_summary(today)
+    assert summary["total_inspections"] == 0
+    assert summary["compliance_rate"] is None
+    assert summary["categories"]["goggles"]["rate"] is None
+    assert store.get_available_dates() == [today]
+
+
+def test_retention_and_duplicate_observations(tmp_path):
+    store = AuditStore(tmp_path / "audit.db")
+    now = datetime.now()
+    old_time = (now - timedelta(days=31)).timestamp()
+    recent_time = (now - timedelta(days=29)).timestamp()
+    summary = {"goggles": "violation", "wrist": "violation"}
+    detections = [{"class": "no_goggles", "confidence": .8},
+                  {"class": "not_empty_wrist", "confidence": .8}]
+    for name in ("old.jpg", "recent.jpg"):
+        (tmp_path / name).write_bytes(b"evidence")
+    assert store.record("upper", summary, detections, old_time, image_filename="old.jpg")
+    assert store.record("upper", summary, detections, recent_time, image_filename="recent.jpg")
+    assert not store.record("upper", summary, detections, recent_time + .5)
+    assert store.purge_expired(now.timestamp(), tmp_path) == 1
+    assert not (tmp_path / "old.jpg").exists()
+    assert (tmp_path / "recent.jpg").exists()
+    recent = store.get_daily_summary(datetime.fromtimestamp(recent_time).strftime("%Y-%m-%d"))
+    assert recent["violation_count"] == 1
+    assert sum(entry["percentage"] for entry in recent["violations_by_type"]) == 100
+    store.backup_to(tmp_path / "backup.db")
+    assert AuditStore(tmp_path / "backup.db").get_daily_summary(recent["date"]) == recent
 
 
 def test_dashboard_api_endpoints(tmp_path):

@@ -1,12 +1,13 @@
 import io
 from datetime import datetime
+from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from reportlab.lib.pagesizes import A4
 from reportlab.lib import colors
-from app.config import ROOT
+from app.paths import VIOLATION_DIR
 from reportlab.platypus import (
     SimpleDocTemplate,
     Paragraph,
@@ -20,14 +21,14 @@ from reportlab.platypus import (
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
 
-def _render_donut_chart(violation_rate: float) -> io.BytesIO:
+def _render_donut_chart(violation_rate: float | None) -> io.BytesIO:
     """Render a crisp donut chart for the violation percentage card."""
     fig, ax = plt.subplots(figsize=(1.6, 1.6), subplot_kw=dict(aspect="equal"), dpi=160)
-    rate = max(0.0, min(100.0, float(violation_rate)))
+    rate = max(0.0, min(100.0, float(violation_rate or 0)))
     rem = 100.0 - rate if rate < 100.0 else 0.001
     
     # Donut slices: rate (red), remainder (soft gray)
-    slice_colors = ["#E53935", "#E2E8F0"] if rate > 0 else ["#22C55E", "#E2E8F0"]
+    slice_colors = ["#E53935", "#E2E8F0"] if rate > 0 else ["#E2E8F0", "#E2E8F0"]
     ax.pie(
         [rate if rate > 0 else 100, rem if rate > 0 else 0],
         colors=slice_colors,
@@ -35,7 +36,7 @@ def _render_donut_chart(violation_rate: float) -> io.BytesIO:
         counterclock=False,
         wedgeprops=dict(width=0.38, edgecolor="white", linewidth=1.5),
     )
-    center_text = f"{rate:.1f}%"
+    center_text = "No data" if violation_rate is None else f"{rate:.1f}%"
     ax.text(
         0, 0, center_text,
         ha="center", va="center",
@@ -58,8 +59,8 @@ def _render_pie_chart(violations_by_type: list, total_violations: int) -> io.Byt
     
     if not active_items or total_violations == 0:
         # Zero violations state: 100% compliant green circle
-        ax.pie([1], colors=["#10B981"], wedgeprops=dict(width=0.4, edgecolor="white", linewidth=2))
-        ax.text(0, 0, "100%\nCompliant", ha="center", va="center", fontsize=11, fontweight="bold", color="#065F46")
+        ax.pie([1], colors=["#E2E8F0"], wedgeprops=dict(width=0.4, edgecolor="white", linewidth=2))
+        ax.text(0, 0, "No violations\nrecorded", ha="center", va="center", fontsize=11, fontweight="bold", color="#334155")
         ax.axis("equal")
     else:
         values = [v["count"] for v in active_items]
@@ -367,12 +368,12 @@ def generate_daily_pdf(date_str: str, summary: dict) -> bytes:
     elements.append(Spacer(1, 14))
 
         # Add Captured Violation Photographic Evidences
-    violation_dir = ROOT / "config" / "violations"
+    violation_dir = VIOLATION_DIR
     evidence_items = []
     if recent:
         for r in recent:
             fname = r.get("image_filename")
-            if fname:
+            if fname and Path(fname).name == fname:
                 img_path = violation_dir / fname
                 if img_path.is_file():
                     evidence_items.append((img_path, r))
@@ -417,7 +418,7 @@ def generate_daily_pdf(date_str: str, summary: dict) -> bytes:
                 Paragraph("-", table_cell_style),
                 Paragraph("Zero violations recorded on this date.", table_cell_style),
                 Paragraph("-", table_cell_style),
-                Paragraph("100% Compliant", table_cell_style),
+                Paragraph("No recorded violations", table_cell_style),
             ]
         )
     else:

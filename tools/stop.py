@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -16,8 +17,9 @@ $listener = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8876 -State 
 $serverId = @($listener.OwningProcess | Select-Object -Unique)
 if ($serverId.Count -ne 1) { throw 'Could not identify one PPE Detection System service.' }
 $server = Get-CimInstance Win32_Process -Filter "ProcessId = $($serverId[0])"
-if ($server.CommandLine -notmatch '-m\s+uvicorn\s+app\.server:app(?:\s|$)' -or
-    $server.CommandLine -notmatch '--port\s+8876(?:\s|$)') {
+if ($server.CommandLine -notmatch '-m\s+app\.serve(?:\s|$)' -and
+    ($server.CommandLine -notmatch '-m\s+uvicorn\s+app\.server:app(?:\s|$)' -or
+     $server.CommandLine -notmatch '--port\s+8876(?:\s|$)')) {
     throw 'Port 8876 belongs to an unexpected process. Nothing was terminated.'
 }
 & "$env:SystemRoot\System32\taskkill.exe" /PID $serverId[0] /T /F
@@ -40,6 +42,16 @@ def main():
         return
     if health.get("application") != "ppe-guard":
         raise RuntimeError("Port 8876 is not PPE Detection System. No process was terminated.")
+    if health.get("graceful_shutdown"):
+        request("/api/application/exit", "POST")
+        for _ in range(60):
+            time.sleep(0.5)
+            try:
+                request("/api/health")
+            except urllib.error.URLError:
+                print("PPE Detection System stopped.")
+                return
+        raise RuntimeError("The application did not finish shutting down. Check its log.")
     if request("/api/test").get("state") == "running":
         request("/api/test", "DELETE")
     try:
@@ -61,7 +73,7 @@ def main():
         ],
         check=True,
     )
-    print("PPE Detection System stopped. Start PPE Detection System.cmd opens it again.")
+    print("PPE Detection System stopped. Open the PPE Detection shortcut to restart.")
 
 
 if __name__ == "__main__":

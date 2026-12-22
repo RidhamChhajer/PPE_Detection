@@ -1,156 +1,227 @@
-# AI Based PPE Monitoring & Warning
+# AI-Based PPE Monitoring & Warning System
 
-A local Windows application for camera-based personal protective equipment inspection, built with a React interface and a Python inference service. Two trained YOLO26m models inspect goggles and wrist accessories in the upper view, and footwear in the lower view.
+**Bekaert industrial PPE inspection project** · Windows · On-premise AI inference
 
-Processing runs locally on the host PC with automatic NVIDIA GPU acceleration (CUDA 12.8) and seamless CPU fallback.
+A camera-based personal protective equipment (PPE) inspection application designed for a single Windows workstation. The system combines two USB camera views with trained YOLO26m detection models, local compliance analytics, violation evidence, and automated reporting.
 
-## Capabilities
+All detection and inspection processing takes place on the workstation. Internet access is required for initial installation, online software updates, and scheduled email delivery. Everyday monitoring and local reporting work offline.
 
-- **Live monitoring**: Dual-camera inspection (upper and lower views), single camera, or test playback.
-- **PPE Class Detection**: Real-time detection of goggles, no goggles, bare wrists, wrist accessories, safety shoes, and non-compliant footwear.
-- **Daily Safety Compliance Dashboard**: Dynamic daily telemetry with interactive SVG charts:
-  - Circular Donut Gauge for Violation Rate %
-  - Sliced Pie Chart for Violation Breakdown by category
-  - 24-Hour Non-Compliance Trend Bar Chart highlighting the peak violation period
-  - Summary KPI cards & recent safety violation incidents log
-- **Automated PDF Audit Reports**: Multi-page PDF generation via ReportLab & Matplotlib with charts, compliance statistics, and facility metadata.
-- **Automated Email Dispatcher**: Background daily shift delivery via Gmail SMTP (100% free with direct PDF attachment) or EmailJS REST API, with customizable schedule time and native time picker.
-- **Hardware Acceleration**: Automatic CUDA 12.8 acceleration on NVIDIA GPUs with graceful CPU fallback.
-- **Image & Video Testing**: Annotation and silent H.264 video rendering for clips up to 250 MB.
-- **Offline Ready**: Bundled frontend distribution (`app/static/`), fonts, and UI assets. Node.js is not required to run.
+## Table of contents
 
-## Requirements
+- [Features](#features)
+- [System requirements](#system-requirements)
+- [Installation and operation](#installation-and-operation)
+- [AI models](#ai-models)
+- [Data, backups and updates](#data-backups-and-updates)
+- [Development setup](#development-setup)
+- [Troubleshooting](#troubleshooting)
+- [Deployment status](#deployment-status)
 
-- **Operating System**: 64-bit Windows 10 or 11.
-- **Python**: 64-bit Python 3.10 to 3.13.
-- **Hardware**:
-  - *Recommended*: NVIDIA GPU (GTX 1650, RTX 2050/3050/4060 or higher) for 30+ FPS live inference.
-  - *Standard*: Any modern multi-core CPU (Intel Core i5/i7, AMD Ryzen) supported via automatic CPU fallback.
-- **Disk Space**: ~2 GB free disk space for dependencies and models.
-- **Web Browser**: Chrome, Edge, Brave, or Firefox.
+## Features
 
-## Quick Installation on Any PC
+| Feature | Description |
+| --- | --- |
+| Live monitoring | Upper-body and lower-body USB camera views, independent preview and inference, camera reconnection, and configurable capture settings. |
+| PPE detection | Safety goggles, prohibited wrist accessories, and safety footwear detection. |
+| Worker tracking | YOLO11n person tracking, worker counters, and violation evidence capture. |
+| Daily dashboard | Inspection statistics, compliance rates, PPE category breakdown, hourly trends, and incident history. |
+| Test media | Image and video analysis using either PPE detector or both. Annotated MP4 exports contain no audio. |
+| Reporting | Downloadable PDF audit reports and scheduled email through SMTP or EmailJS. |
+| Software management | Desktop launcher, system tray, graceful shutdown, version information, signed release verification, and backup/restore tools. |
 
-### Option A: NVIDIA GPU (Recommended)
-1. Clone the repository:
-   ```powershell
-   git clone https://github.com/RidhamChhajer/PPE_Detection.git
-   cd PPE_Detection
-   ```
-2. Double-click **`Setup GPU.cmd`** (or `Setup RTX 3050 6GB.cmd` for RTX 3050 machines).
-   *This automatically creates `.venv`, installs PyTorch with CUDA 12.8, installs dependencies, and downloads the trained YOLO models from GitHub releases.*
+## System requirements
 
-### Option B: CPU Only (No NVIDIA GPU)
-1. Clone the repository:
-   ```powershell
-   git clone https://github.com/RidhamChhajer/PPE_Detection.git
-   cd PPE_Detection
-   ```
-2. Double-click **`Setup CPU.cmd`**.
-   *This creates `.venv`, installs PyTorch CPU runtime, installs dependencies, and downloads the YOLO models.*
+| Component | Requirement |
+| --- | --- |
+| Operating system | 64-bit Windows 10 or Windows 11 |
+| Cameras | Two compatible USB cameras, assigned to upper and lower inspection views |
+| GPU | Compatible NVIDIA GPU and driver for CUDA 12.8 acceleration; CPU fallback is available |
+| RAM | 8 GB recommended minimum; validate the actual inspection workload |
+| Storage | At least 8 GB free for installation, plus sufficient space for inspection records and backups |
+| Network | Internet access during installation; optional for normal operation |
+| Browser | A supported modern browser such as Chrome or Edge |
 
----
+Python, Node.js and Git are not required on an installed workstation. The installer provisions a private Python runtime and the required AI dependencies.
 
-## Running the Application
+## Installation and operation
 
-1. Double-click **`Start PPE Detection System.cmd`** (or run `.\.venv\Scripts\python.exe tools/launch.py`).
-2. The browser will automatically open at **`http://127.0.0.1:8876`**.
-3. To configure automated daily email reports, go to the **Dashboard** page, click **Email & Settings**, enter your recipient email address, and click **Save Email Settings** (or copy `config/email_config.example.json` to `config/email_config.json`).
-4. To stop the application completely, double-click **`Stop PPE Detection System.cmd`**.
+### 1. Install using the Windows installer
 
-Installing `requirements.txt` alone is not the complete CUDA setup. Install the pinned CUDA-enabled PyTorch packages first.
+1. Download `PPE_Detection_Setup.exe` from the [latest GitHub release](https://github.com/RidhamChhajer/PPE_Detection/releases/latest). The locally built candidate is available at `dist/PPE_Detection_Setup.exe`.
+2. Close any previously running PPE Detection service and connect the PC to the internet.
+3. Double-click the installer, approve the Windows administrator prompt, and follow the installation wizard.
+4. Wait for setup to install the appropriate PyTorch runtime, application dependencies and verify all three model files. CUDA packages can take several minutes to install.
+5. Launch **PPE Detection** from the desktop shortcut or Start menu.
 
-## Run
+The application opens automatically in your browser at **[http://127.0.0.1:8876](http://127.0.0.1:8876)**. A system tray icon provides controls for reopening the dashboard, stopping monitoring and exiting the service.
 
-Double-click `Start PPE Detection System.cmd`, or run:
+### 2. Configure camera detection
 
-```powershell
-.\.venv\Scripts\python.exe tools/launch.py
-```
+1. Connect the upper-body and lower-body USB cameras.
+2. Open **Settings** and assign the devices to their respective views.
+3. Configure resolution, frame rate and detection thresholds as required.
+4. Save settings and confirm that both PPE models and the inference device are ready.
+5. Open **Live** and select **Start detection**.
 
-Open **http://127.0.0.1:8876** if the browser does not open automatically. In **Settings**, select the upper and lower cameras, save, and select **Start detection**. Enable desktop camera access in Windows and close other applications using the devices.
+Stop detection before modifying camera settings. Camera capabilities depend on the selected device and driver. Review the actual capture resolution and FPS after connection, and calibrate inference thresholds against representative footage.
 
-Use **Stop detection** to release the cameras. Closing the browser leaves the service running. Double-click `Stop PPE Detection System.cmd` to stop the service completely.
+### 3. Operate the application
 
-For a foreground service that stops with Ctrl+C:
+| Action | Behaviour |
+| --- | --- |
+| Start detection | Starts monitoring the configured cameras. |
+| Stop detection | Stops monitoring and releases the cameras. |
+| Close browser | Leaves the backend and any active monitoring running. |
+| Exit application | Stops monitoring and shuts down the local service. |
+| Open desktop shortcut | Starts the service or reopens the existing dashboard. |
 
-```powershell
-.\.venv\Scripts\python.exe -m uvicorn app.server:app --host 127.0.0.1 --port 8876 --no-access-log
-```
+### 4. Generate reports or test footage
 
-## Usage
+- Use **Daily Dashboard** to review inspection results, download PDF reports, and configure daily email delivery. Scheduled email is attempted at the selected time when the provider is reachable.
+- Use **Test media** to analyse JPEG, PNG and supported video files up to 250 MB. Completed video exports are limited to 1 GB. Download test outputs before clearing the job or exiting the application. Media tests are separate from live inspection statistics.
 
-### Live monitoring
+## AI models
 
-The upper view inspects goggles and wrists; the lower view inspects footwear. Camera capture, preview publishing, and inference run independently. Stale, disconnected, and stopped observations clear the displayed detection evidence.
-
-Camera panels keep their proportions when capture resolution changes. The full frame fits inside each panel without cropping; borders may appear. Browser zoom and small screens use normal scrolling. GPU information and per-model inference timings are available in **Settings > Inference & hardware**.
-
-Stop detection before saving settings. Driver picture controls appear only when supported. Resolution and frame rate are requests; check the actual values after connection. Confidence thresholds and SAHI settings require calibration on representative footage.
-
-### Image and video tests
-
-**Test media** accepts JPEG, PNG, and supported video files up to **250 MB**, using the upper, lower, or both detectors. Video tests process every frame and produce an annotated MP4 without audio. Exports are limited to **1 GB**.
-
-Uploads and exports are temporary. Download results before removing a test, starting another test, or stopping the service. Media tests do not populate worker or violation counters.
-
-## Models and limitations
-
-| Checkpoint | Architecture | Classes |
+| Checkpoint | Architecture | Detection classes |
 | --- | --- | --- |
 | `upper.pt` | YOLO26m | `goggles`, `no_goggles`, `empty_wrist`, `not_empty_wrist` |
 | `lower.pt` | YOLO26m | `SAFETY_SHOE`, `NOT_SAFETY_SHOE` |
+| `yolo11n.pt` | YOLO11n | Person tracking |
 
-The application checks model class names when loading. Generic COCO checkpoints and the older RTMDet ONNX/PTH models cannot replace these weights. To install different trusted weights, stop the service, replace the files, and restart it.
+Earplug detection is under development and requires a six-class upper-body model and application integration. The current upper-body release supports the four classes listed above.
 
-Supplied training reports contain these **validation-set** results, recorded in [`models/metadata.json`](models/metadata.json):
+### Model validation results
+
+The supplied checkpoint validation results are recorded in [`models/metadata.json`](models/metadata.json).
 
 | Model | Precision | Recall | mAP@50 | mAP@50–95 |
 | --- | ---: | ---: | ---: | ---: |
-| Upper | 0.745 | 0.709 | 0.734 | 0.358 |
-| Lower | 0.932 | 0.863 | 0.934 | 0.705 |
+| Upper body | 0.745 | 0.709 | 0.734 | 0.358 |
+| Footwear | 0.932 | 0.863 | 0.934 | 0.705 |
 
-These are not factory acceptance results or a certification of safety. No independent held-out test report was supplied with these checkpoints. Validate missed detections, false positives, and processing speed with the final cameras, lighting, movement, equipment, and both views operating together.
+These metrics describe the supplied validation datasets. Independent industrial acceptance testing is still required to measure missed detections, false positives, latency, and reliability under actual camera placement and lighting.
 
-**No prediction means “Not visible”; it does not establish compliance.** Results describe visible scene evidence. The application does not identify employees, associate every PPE item with an individual, or establish that detected equipment is factory-approved or correctly worn. It does not control an access gate or provide a safety interlock.
+A missing prediction is displayed as **Not visible**. Compliance requires observed evidence. The application provides monitoring and reporting support and does not implement a safety interlock or access-control gate.
+
+## Data, backups and updates
+
+Installed application files and private runtimes reside under `C:\Program Files\PPE Detection`. Factory settings, SQLite inspection records, evidence, logs and backups reside under `C:\ProgramData\PPE Detection`.
+
+- Inspection records and associated violation images have a rolling 30-day retention period.
+- Use **Software & Data** to create and download a backup. Restore a selected backup through the Windows tray controller.
+- Use **Software & Data → Check for updates** to check application and model versions online. Release signatures, asset hashes and compatibility are checked before activation.
+- Normal upgrades and uninstallation preserve the factory data directory. Secure backup copies and apply the factory's access and retention policies.
+
+For installation, recovery, release signing and publication procedures, see the [industrial delivery guide](docs/industrial-delivery.md).
+
+## Development setup
+
+This section is for maintainers working with the source project. Use 64-bit Python 3.10.11, Node.js/npm, and Git if cloning the repository. For installer builds, install an approved Inno Setup compiler.
+
+### 1. Create the Python environment
+
+Run PowerShell from the repository root.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+```
+
+Install **one** of the following PyTorch variants.
+
+**NVIDIA CUDA 12.8:**
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --no-deps torch==2.9.1+cu128 torchvision==0.24.1+cu128 --index-url https://download.pytorch.org/whl/cu128
+```
+
+**CPU-only:**
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --no-deps torch==2.9.1+cpu torchvision==0.24.1+cpu --index-url https://download.pytorch.org/whl/cpu
+```
+
+Install the remaining locked dependencies and retrieve the verified models.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock.txt
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe tools\download_models.py
+```
+
+The model downloader verifies release SHA-256 checksums. See [`models/README.md`](models/README.md) for model requirements.
+
+### 2. Build and run
+
+```powershell
+npm --prefix frontend ci
+npm --prefix frontend run build
+.\.venv\Scripts\python.exe tools\launch.py
+```
+
+The development launcher opens `http://127.0.0.1:8876`. Exit any existing installed service before running the development server on the same port.
+
+For a foreground service, run:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.serve
+```
+
+Stop it with `Ctrl+C` or use the built-in **Exit application** action.
+
+### 3. Run quality checks
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m ruff check app tools tests installer
+npm --prefix frontend run lint
+.\.venv\Scripts\python.exe tests\browser_check.py
+```
+
+The browser check requires Microsoft Edge and uses simulated cameras and detector outputs. It tests the frontend, API and media pipeline independently of industrial detection accuracy.
+
+### 4. Build the Windows installer
+
+After building the frontend and running the quality checks:
+
+```powershell
+.\.venv\Scripts\python.exe tools\build_installer.py --iscc 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+```
+
+Adjust the compiler path to match the local installation. The build creates `dist/PPE_Detection_Setup.exe`. The workflow in `.github/workflows/` builds QA candidates. Production release signing and publication require the approved publisher configuration.
+
+### Project structure
+
+```text
+app/          Python API, runtime, inference, camera capture and bundled frontend
+frontend/     React source and frontend build configuration
+models/       Model weights, release manifest and validation metadata
+installer/    Inno Setup configuration and private runtime setup
+config/       Example configuration for development
+tools/        Launcher, model downloads, installer build and release signing
+tests/        Regression and browser checks
+docs/         Industrial delivery and maintenance documentation
+dist/         Generated Windows installer
+```
+
+The system uses React/Vite, FastAPI/Uvicorn, PyTorch, Ultralytics YOLO, OpenCV, SQLite, ReportLab, Matplotlib and Inno Setup. UI conventions are documented in [DESIGN.md](DESIGN.md) and [UX-CONTRACT.md](UX-CONTRACT.md).
 
 ## Troubleshooting
 
 | Issue | Action |
 | --- | --- |
-| CUDA setup fails | Check the NVIDIA driver, internet connection, Python version, and available disk space; rerun setup after resolving the error. |
-| Models are missing | Run `tools/download_models.py` with the project Python environment. |
-| Model checksum differs | Preserve or move the existing weights before downloading the release version; the downloader will not overwrite them. |
-| Camera is unavailable | Check its assignment, Windows camera permissions, and competing camera applications. Stop detection before refreshing controls. |
-| Detection is intermittent | Check the model status, lighting, focus, target size, and confidence settings. Empty results do not establish compliance. |
-| Processing is slow | Review inference timings in Settings. Reduce SAHI workload or input size, then revalidate detection quality. |
-| Application does not start | Inspect `TEMPORARY/server.log` and check whether port 8876 is already in use. |
+| Installation fails | Check internet connectivity, disk space and the setup log. Retry after resolving the reported error. |
+| CUDA is unavailable | Check the NVIDIA driver and Settings > Inference & hardware. The installer supports CPU fallback. |
+| Camera unavailable | Check the USB connection, Windows camera permissions, device assignment and other camera applications. |
+| Model missing or incompatible | Use the approved installer or model release. Check model class mapping and integrity. |
+| Inference is slow | Review model timings, image size, camera resolution and SAHI settings. Confirm the required throughput on the target PC. |
+| Dashboard does not open | Open `http://127.0.0.1:8876`, confirm the local service is running and check `C:\ProgramData\PPE Detection\TEMPORARY\server.log`. |
+| Update check unavailable | Confirm internet access and the approved release signing configuration. |
+| Scheduled email not delivered | Check the schedule, provider settings, delivery status and connectivity at the scheduled time. |
 
-## Development
+## Deployment status
 
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m pytest
-.\.venv\Scripts\python.exe -m ruff check app tools tests
-npm --prefix frontend ci
-npm --prefix frontend run lint
-npm --prefix frontend run build
-.\.venv\Scripts\python.exe tests/browser_check.py
-```
+Application version **1.0.1** is an industrial QA candidate. Actual installation, CUDA inference, image and video testing, PDF generation, backup/restore and graceful relaunch have been verified on the development workstation with an RTX 2050. This release also fixes repeated desktop shortcut launches and includes the publisher key for signed online updates.
 
-The browser check requires Microsoft Edge and uses an isolated service with simulated cameras and detector outputs. It exercises the real frontend, API, video encoding, and downloads; it does not measure field detection accuracy. Build output is written to `app/static/` and included in the repository, so normal installation does not require Node.js.
-
-| Directory | Contents |
-| --- | --- |
-| `app/` | API, camera capture, inference, media processing, and compiled frontend |
-| `frontend/` | React source, build configuration, and original assets |
-| `models/` | Model manifest and locally downloaded weights |
-| `config/` | Local camera settings; device assignments are excluded from Git |
-| `tools/` | Setup, model downloads, launch/stop, and optional training utilities |
-| `tests/` | Automated regression and browser checks |
-
-`tools/dataset.py` prepares separate upper/lower YOLO datasets from reviewed COCO annotations. `tools/train.py` and the Kaggle notebooks support optional training and evaluation. Training data, recordings, local environments, and temporary outputs are not included in the repository. `DESIGN.md` and `UX-CONTRACT.md` document the maintained interface conventions.
-
-## Previous releases
-
-The earlier RTMDet implementation remains available in the repository history and the existing [v2.0.0 release](https://github.com/RidhamChhajer/PPE_Detection/releases/tag/v2.0.0). Use its matching source and models together. This YOLO version uses a separate model release and does not modify the older release assets.
+Final Bekaert deployment requires target-PC acceptance testing with both USB cameras, approved distribution rights and Windows code signing.

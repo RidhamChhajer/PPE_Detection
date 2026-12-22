@@ -359,7 +359,7 @@ function DonutChart({ percentage, size = 88, strokeWidth = 10, color = "#EF4444"
         />
       </svg>
       <div className="donut-center-text">
-        <strong>{pct.toFixed(1)}%</strong>
+        <strong>{percentage == null ? "No data" : `${pct.toFixed(1)}%`}</strong>
       </div>
     </div>
   );
@@ -373,8 +373,7 @@ function ViolationPieChart({ items = [], totalViolations = 0, size = 210 }) {
       <div className="pie-zero-state">
         <div className="pie-zero-circle">
           <CheckCircle2 size={36} color="#10B981" />
-          <strong>100% Compliant</strong>
-          <span>Zero Violations</span>
+          <strong>No violations recorded</strong>
         </div>
       </div>
     );
@@ -613,7 +612,7 @@ export function Dashboard({ connected, notify }) {
       </PageHeader>
 
       <div className="ui-notice">
-        <strong>AUTOMATED AUDIT SCHEDULER ACTIVE</strong> · Reports are automatically generated and emailed daily at <strong>{emailConfig?.schedule_time || "05:30"}</strong> ({emailConfig?.last_status || "Armed"}). Real detection events from live monitoring are stored and aggregated continuously.
+        <strong>AUTOMATED AUDIT SCHEDULER {emailConfig?.enabled ? "ACTIVE" : "DISABLED"}</strong> · Daily email at <strong>{emailConfig?.schedule_time || "05:30"}</strong> when the email provider is reachable. {emailConfig?.schedule_status || ""} Last delivery: {emailConfig?.last_status || "None"}.
       </div>
 
       {/* Date selector & Actions Bar */}
@@ -899,7 +898,7 @@ export function Dashboard({ connected, notify }) {
 
         <article className="operator-card donut-card" style={{ background: "#FFFBEB", borderColor: "#FDE68A" }}>
           <span className="metric-label" style={{ color: "#92400E", marginBottom: "4px" }}>Violation Rate</span>
-          <DonutChart percentage={summary?.violation_rate ?? 0.0} />
+          <DonutChart percentage={summary?.violation_rate} />
         </article>
       </div>
 
@@ -918,7 +917,7 @@ export function Dashboard({ connected, notify }) {
           <div className="pie-container">
             <ViolationPieChart
               items={summary?.violations_by_type || []}
-              totalViolations={summary?.violation_count || 0}
+              totalViolations={(summary?.violations_by_type || []).reduce((sum, item) => sum + item.count, 0)}
             />
 
             <table className="pie-legend-table">
@@ -973,19 +972,19 @@ export function Dashboard({ connected, notify }) {
             {[
               [
                 "Safety Goggles",
-                summary.categories?.goggles?.rate ?? 100,
+                summary.categories?.goggles?.rate,
                 summary.categories?.goggles?.compliant ?? 0,
                 summary.categories?.goggles?.violations ?? 0,
               ],
               [
                 "Wrist Protection (Clear Wrists)",
-                summary.categories?.wrist?.rate ?? 100,
+                summary.categories?.wrist?.rate,
                 summary.categories?.wrist?.compliant ?? 0,
                 summary.categories?.wrist?.violations ?? 0,
               ],
               [
                 "Approved Safety Shoes",
-                summary.categories?.shoes?.rate ?? 100,
+                summary.categories?.shoes?.rate,
                 summary.categories?.shoes?.compliant ?? 0,
                 summary.categories?.shoes?.violations ?? 0,
               ],
@@ -995,14 +994,12 @@ export function Dashboard({ connected, notify }) {
                   <strong>{label}</strong>
                   <span>
                     <strong style={{ color: viol > 0 ? "var(--ui-danger)" : "var(--ui-action)" }}>
-                      {rate}% compliant
+                      {rate == null ? "No observations" : `${rate}% compliant`}
                     </strong>{" "}
                     ({comp} compliant · {viol} violations)
                   </span>
                 </span>
-                <meter min="0" max="100" value={rate}>
-                  {rate}%
-                </meter>
+                {rate != null && <meter min="0" max="100" value={rate}>{rate}%</meter>}
               </div>
             ))}
           </div>
@@ -1088,7 +1085,7 @@ export function Dashboard({ connected, notify }) {
           </div>
         ) : (
           <p className="field-help" style={{ padding: "16px 0" }}>
-            No PPE violations logged on {selectedDate}. All evaluated personnel met plant safety requirements.
+            No PPE violations logged on {selectedDate}.
           </p>
         )}
       </article>

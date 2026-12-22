@@ -4,10 +4,11 @@ import time
 
 import cv2
 
-from app.config import CLASSES, ROOT
+from app.config import CLASSES
+from app.paths import CONFIG_DIR, model_path
 
 # Keep Ultralytics diagnostics local; inference must never fetch assets or emit telemetry.
-os.environ.setdefault("YOLO_CONFIG_DIR", str(ROOT / "config" / "ultralytics"))
+os.environ.setdefault("YOLO_CONFIG_DIR", str(CONFIG_DIR / "ultralytics"))
 os.environ.setdefault("YOLO_AUTOINSTALL", "false")
 
 CATEGORY = {
@@ -156,9 +157,9 @@ class Detector:
         self.wrist_slicer = None
         self.errors = {}
         self.device = "cuda:0"
-        self.gpu = {"ready": False, "name": "CUDA not checked", "error": "Run Setup GPU.cmd"}
+        self.gpu = {"ready": False, "name": "CUDA not checked", "error": "Check the PPE Detection runtime"}
 
-    def load(self):
+    def load(self, candidate_directory=None):
         with self.lock:
             self.wrist_slicer = None
             try:
@@ -176,17 +177,19 @@ class Detector:
                 self.gpu = {
                     "ready": False,
                     "name": "GPU setup required",
-                    "error": "GPU runtime not installed. Run Setup GPU.cmd.",
+                    "error": "GPU runtime not installed. Repair the PPE Detection installation.",
                 }
             except Exception as exc:
-                self.gpu = {"ready": False, "name": "GPU unavailable", "error": str(exc)}
+                self.device = "cpu"
+                self.gpu = {"ready": True, "name": "CPU", "error": f"CUDA unavailable: {exc}"}
 
             # Load YOLO11n for Person Detection & Tracking
             try:
                 from ultralytics import YOLO
-                person_model_path = ROOT / "models" / "yolo11n.pt"
-                src = str(person_model_path) if person_model_path.is_file() else "yolo11n.pt"
-                self.person_model = YOLO(src)
+                person_model_path = candidate_directory / "yolo11n.pt" if candidate_directory else model_path("yolo11n.pt")
+                if not person_model_path.is_file():
+                    raise FileNotFoundError("Person tracking model is missing from the installation")
+                self.person_model = YOLO(str(person_model_path))
                 self.person_model.to(self.device)
             except Exception as exc:
                 print(f"[Detector] Could not load person tracking model (yolo11n): {exc}")
@@ -194,7 +197,7 @@ class Detector:
 
             for view in CLASSES:
                 self.models.pop(view, None)
-                path = ROOT / "models" / f"{view}.pt"
+                path = candidate_directory / f"{view}.pt" if candidate_directory else model_path(f"{view}.pt")
                 if not path.is_file():
                     self.errors[view] = (
                         f"Custom model missing: models/{view}.pt. Train and install the PPE weights."
@@ -256,6 +259,17 @@ class Detector:
             except Exception as exc:
                 print(f"[Detector] Person tracking error: {exc}")
                 return []
+
+    def verify_models(self):
+        """Check every loaded model on a small synthetic frame before activation."""
+        import numpy as np
+
+        with self.lock:
+            if not all(view in self.models for view in CLASSES) or self.person_model is None:
+                raise RuntimeError("One or more required detection models failed to load")
+            frame = np.zeros((320, 320, 3), dtype=np.uint8)
+            for model in [*self.models.values(), self.person_model]:
+                model.predict(frame, imgsz=320, device=self.device, verbose=False)
 
     def sliced_wrists(self, crop, cfg):
         from sahi.models.ultralytics import UltralyticsDetectionModel

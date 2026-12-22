@@ -5,7 +5,7 @@ from threading import RLock
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-ROOT = Path(__file__).resolve().parent.parent
+from app.paths import CONFIG_DIR, ROOT as ROOT
 VIEWS = ("upper", "lower")
 CLASSES = {
     "upper": ("goggles", "no_goggles", "empty_wrist", "not_empty_wrist"),
@@ -81,7 +81,7 @@ class Settings(BaseModel):
 
 class ConfigStore:
     def __init__(self, path=None):
-        self.path = path or ROOT / "config" / "settings.json"
+        self.path = Path(path) if path is not None else CONFIG_DIR / "settings.json"
         self.lock = RLock()
         self.warning = ""
         self.value = Settings()

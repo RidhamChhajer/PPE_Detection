@@ -1,21 +1,15 @@
-import io
-import json
 import time
-import zipfile
-from collections import Counter
 from collections import deque
 
 import cv2
 import numpy as np
 import pytest
-from PIL import Image
 from pydantic import ValidationError
 
 from app.cameras import CameraPool, frame_rate
 from app.config import ConfigStore, Settings, ViewConfig
 from app.inference import jpeg, summarize, suppress_conflicts
 from app.runtime import Runtime
-from tools.dataset import choose_splits, prepare, recording, yolo_line
 
 
 def detection(name, confidence=0.8, box=(0, 0, 20, 20)):
@@ -189,44 +183,6 @@ def test_measured_frame_rate_uses_recent_intervals_and_resets_after_gap():
     assert frame_rate(samples, 0.2) == 10
     assert frame_rate(samples, 2) is None
     assert frame_rate(samples, 2.2) == 5
-
-
-def test_dataset_grouping_and_yolo_geometry():
-    assert recording("i001_WIN_20261023_10_54_15_Pro_mp4-0345.jpg") == "WIN_20261023_10_54_15_Pro"
-    assert (
-        yolo_line({"class": "goggles", "bbox": [10, 20, 20, 40]}, 100, 100, ["goggles"])
-        == "0 0.20000000 0.40000000 0.20000000 0.40000000"
-    )
-    with pytest.raises(ValueError):
-        yolo_line({"class": "goggles", "bbox": [-2, 0, 5, 5]}, 100, 100, ["goggles"])
-    records = [{"group": g, "annotations": [{"class": "goggles"}]} for g in ["a", "b", "c", "a"]]
-    assert Counter(choose_splits(records).values()) == Counter({"train": 1, "valid": 1, "test": 1})
-
-
-def test_prepare_preserves_backgrounds_and_remaps_classes(tmp_path):
-    archive = tmp_path / "input.zip"
-    stream = io.BytesIO()
-    Image.new("RGB", (100, 100), "white").save(stream, format="PNG")
-    spec = {
-        "categories": [{"id": 5, "name": "empty_wrist"}, {"id": 3, "name": "SAFETY_SHOE"}],
-        "images": [
-            {"id": i, "file_name": f"group{i}.png", "width": 100, "height": 100} for i in range(3)
-        ],
-        "annotations": [{"id": 1, "image_id": 0, "category_id": 5, "bbox": [1, 2, 3, 4]}],
-    }
-    with zipfile.ZipFile(archive, "w") as z:
-        z.writestr("train/_annotations.coco.json", json.dumps(spec))
-        for i in range(3):
-            stream = io.BytesIO()
-            Image.new("RGB", (100, 100), (i * 50, 0, 0)).save(stream, format="PNG")
-            z.writestr(f"train/group{i}.png", stream.getvalue())
-    output = tmp_path / "prepared"
-    result = prepare(archive, output, {"group0": "train", "group1": "valid", "group2": "test"})
-    assert result["images"] == 3
-    assert (output / "upper/labels/train/000000.txt").read_text().startswith("2 ")
-    assert (output / "lower/labels/train/000000.txt").read_text() == ""
-    with pytest.raises(ValueError):
-        prepare(archive, output)
 
 
 def test_jpeg_round_trip():

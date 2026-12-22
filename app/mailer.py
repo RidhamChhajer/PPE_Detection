@@ -1,9 +1,11 @@
 import asyncio
 import base64
 import json
+import os
 import smtplib
+import socket
+import tempfile
 import threading
-import time
 from datetime import datetime, timedelta
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
@@ -12,15 +14,17 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from app.config import ROOT
+from app.paths import CONFIG_DIR
+from app.secrets import PREFIX, protect, unprotect
 
-CONFIG_FILE = ROOT / "config" / "email_config.json"
+CONFIG_FILE = CONFIG_DIR / "email_config.json"
+SECRET_FIELDS = ("smtp_pass", "emailjs_private_key")
 
 DEFAULT_CONFIG = {
-    "enabled": True,
+    "enabled": False,
     "service": "smtp",  # "smtp" or "emailjs"
     "schedule_time": "05:30",
-    "recipients": ["safety-officer@factory.internal"],
+    "recipients": [],
     "smtp_host": "smtp.gmail.com",
     "smtp_port": 587,
     "smtp_user": "",
@@ -31,7 +35,8 @@ DEFAULT_CONFIG = {
     "emailjs_public_key": "",
     "emailjs_private_key": "",
     "last_sent_at": None,
-    "last_status": "Ready | Scheduled daily at 05:30 AM",
+    "last_status": "No scheduled delivery yet",
+    "last_attempt_date": None,
 }
 
 
@@ -122,7 +127,7 @@ class MailerService:
                 return
             mtime = self.config_path.stat().st_mtime
             if self._last_mtime > 0 and mtime > self._last_mtime:
-                loaded = json.loads(self.config_path.read_text(encoding="utf-8"))
+                loaded = self._decode_config()
                 with self.lock:
                     self.config.update(loaded)
                     self._last_mtime = mtime
@@ -138,9 +143,11 @@ class MailerService:
         if self.config_path.exists():
             try:
                 self._last_mtime = self.config_path.stat().st_mtime
-                loaded = json.loads(self.config_path.read_text(encoding="utf-8"))
+                loaded = self._decode_config()
                 merged = dict(DEFAULT_CONFIG)
                 merged.update(loaded)
+                if os.name == "nt":
+                    self._save_config(merged)
                 return merged
             except Exception:
                 pass
@@ -148,11 +155,33 @@ class MailerService:
         return dict(DEFAULT_CONFIG)
 
     def _save_config(self, cfg: dict):
-        self.config_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=self.config_path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                persisted = dict(cfg)
+                if os.name == "nt":
+                    for key in SECRET_FIELDS:
+                        persisted[key] = protect(persisted.get(key, ""))
+                json.dump(persisted, handle, indent=2)
+            os.replace(name, self.config_path)
+        finally:
+            Path(name).unlink(missing_ok=True)
         try:
             self._last_mtime = self.config_path.stat().st_mtime
         except Exception:
             pass
+
+    def _decode_config(self):
+        loaded = json.loads(self.config_path.read_text(encoding="utf-8"))
+        for key in SECRET_FIELDS:
+            value = loaded.get(key, "")
+            try:
+                loaded[key] = unprotect(value)
+            except (OSError, ValueError):
+                # Keep inaccessible encrypted data intact until credentials are replaced.
+                print("[Mailer] A saved credential must be re-entered for this Windows account.")
+        return loaded
 
     def _mask_config(self, cfg: dict) -> dict:
         masked = dict(cfg)
@@ -161,6 +190,8 @@ class MailerService:
             masked["smtp_pass"] = "••••••••"
         else:
             masked["has_smtp_pass"] = False
+        if masked.get("emailjs_private_key"):
+            masked["emailjs_private_key"] = "••••••••"
         return masked
 
     def get_config(self) -> dict:
@@ -171,8 +202,11 @@ class MailerService:
     def update_config(self, updates: dict) -> dict:
         with self.lock:
             # Don't overwrite password if masked
-            if updates.get("smtp_pass") == "••••••••":
-                updates.pop("smtp_pass", None)
+            updates = {key: value for key, value in updates.items()
+                       if key in DEFAULT_CONFIG and key not in {"last_attempt_date", "last_sent_at", "last_status"}}
+            for key in SECRET_FIELDS:
+                if updates.get(key) == "••••••••":
+                    updates.pop(key)
 
             # Normalize schedule time if provided
             if "schedule_time" in updates:
@@ -186,7 +220,7 @@ class MailerService:
             target_dt, _, norm_time, status_text = compute_next_schedule(sched)
             self.config["schedule_time"] = norm_time
             self.config["next_scheduled_at"] = target_dt.strftime("%Y-%m-%d %H:%M:%S")
-            self.config["last_status"] = status_text
+            self.config["schedule_status"] = status_text
 
             self._save_config(self.config)
             result = self._mask_config(self.config)
@@ -199,6 +233,19 @@ class MailerService:
                 pass
 
         return result
+
+    def can_reach_provider(self):
+        """Check the configured mail endpoint before a scheduled send."""
+        with self.lock:
+            cfg = dict(self.config)
+        endpoint = (cfg.get("smtp_host", "smtp.gmail.com"), int(cfg.get("smtp_port", 587)))
+        if cfg.get("service") == "emailjs":
+            endpoint = ("api.emailjs.com", 443)
+        try:
+            with socket.create_connection(endpoint, timeout=3):
+                return True
+        except OSError:
+            return False
 
     def send_pdf_email(
         self,
@@ -235,7 +282,7 @@ class MailerService:
             pwd = pwd.replace(" ", "")
         use_tls = cfg.get("smtp_use_tls", True)
 
-        if not user or not pwd:
+        if not user or not pwd or pwd.startswith(PREFIX):
             return (
                 False,
                 "SMTP username and password / App Password are required to send emails.",
@@ -281,6 +328,8 @@ class MailerService:
         template_id = cfg.get("emailjs_template_id", "").strip()
         public_key = cfg.get("emailjs_public_key", "").strip()
         private_key = cfg.get("emailjs_private_key", "").strip()
+        if private_key.startswith(PREFIX):
+            return False, "Re-enter the EmailJS private key for this Windows account."
 
         if not service_id or not template_id or not public_key:
             return (
@@ -342,93 +391,65 @@ mailer_service = MailerService()
 
 
 async def daily_scheduler_loop(audit_store, reporting_module):
-    """Background coroutine that dynamically fires at the configured schedule time to dispatch the daily PDF."""
+    """Attempt daily delivery once at the configured local time, without catch-up."""
     if mailer_service.schedule_event is None:
         mailer_service.schedule_event = asyncio.Event()
 
-    print("[MailerScheduler] Dynamic email scheduler initialized.")
     while True:
         try:
-            mailer_service._check_disk_updates()
             cfg = mailer_service.get_config()
-            sched_str = cfg.get("schedule_time", "05:30")
-
-            target_dt, wait_seconds, norm_time, status_text = compute_next_schedule(sched_str)
-            next_str = target_dt.strftime("%Y-%m-%d %H:%M:%S")
-
+            now = datetime.now()
+            target, wait_seconds, norm_time, status = compute_next_schedule(cfg.get("schedule_time", "05:30"), now)
+            if cfg.get("last_attempt_date") == target.strftime("%Y-%m-%d"):
+                target, wait_seconds, norm_time, status = compute_next_schedule(norm_time, now, grace_seconds=0)
+                if target.date() == now.date():
+                    target += timedelta(days=1)
+                    wait_seconds = (target - now).total_seconds()
+                    status = f"Scheduled for {norm_time} tomorrow"
             with mailer_service.lock:
-                mailer_service.config["schedule_time"] = norm_time
-                mailer_service.config["next_scheduled_at"] = next_str
-                mailer_service.config["last_status"] = status_text
+                mailer_service.config.update(schedule_time=norm_time,
+                    next_scheduled_at=target.strftime("%Y-%m-%d %H:%M:%S"), schedule_status=status)
                 mailer_service._save_config(mailer_service.config)
-
-            print(
-                f"[MailerScheduler] Armed for {norm_time} at {next_str} ({wait_seconds:.0f}s / {wait_seconds / 3600.0:.2f}h remaining)."
-            )
-
-            # Wait until target time OR wake up immediately if operator modifies settings!
             try:
                 await asyncio.wait_for(mailer_service.schedule_event.wait(), timeout=wait_seconds)
-                # Event triggered! Clear event and loop back immediately to adapt to new time!
                 mailer_service.schedule_event.clear()
-                print("[MailerScheduler] Schedule settings updated! Recalculating schedule immediately...")
                 continue
-            except (asyncio.TimeoutError, TimeoutError):
-                # Scheduled delivery time reached!
+            except asyncio.TimeoutError:
                 pass
 
-            # Target time reached!
-            # Build rolling 24h window: (schedule_time yesterday) -> (schedule_time today)
-            now = datetime.now()
-            sched_h, sched_m, norm_time_parsed = parse_schedule_time(norm_time)
-            window_end = now.replace(hour=sched_h, minute=sched_m, second=0, microsecond=0)
-            if window_end > now:
-                window_end -= timedelta(days=1)
-            window_start = window_end - timedelta(hours=24)
-            report_date = window_end.strftime("%Y-%m-%d")
-
-            print(
-                f"[MailerScheduler] Target time {norm_time} reached! "
-                f"Rolling 24h window: {window_start.strftime('%Y-%m-%d %H:%M')} -> "
-                f"{window_end.strftime('%Y-%m-%d %H:%M')}"
-            )
-
+            stamp = datetime.now()
+            day = target.strftime("%Y-%m-%d")
             cfg = mailer_service.get_config()
-            if cfg.get("enabled") and cfg.get("recipients"):
-                # Use rolling 24h summary (exact window, not calendar day)
-                summary = audit_store.get_rolling_24h_summary(sched_h, sched_m)
-                pdf_bytes = reporting_module.generate_daily_pdf(report_date, summary)
-                ok, message = mailer_service.send_pdf_email(pdf_bytes, report_date)
-
-                now_stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                with mailer_service.lock:
-                    mailer_service.config["last_sent_at"] = now_stamp
-                    mailer_service.config["last_status"] = (
-                        f"Delivered at {now_stamp}: {message}" if ok else f"Failed at {now_stamp}: {message}"
-                    )
-                    mailer_service._save_config(mailer_service.config)
-
-                print(f"[MailerScheduler] Automated delivery result: {message}")
-
-                if ok:
-                    # Purge data older than today and yesterday to save disk space.
-                    # Keep only the 2 most recent calendar days.
-                    today_str = datetime.now().strftime("%Y-%m-%d")
-                    yesterday_str = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-                    try:
-                        audit_store.purge_old_data(keep_dates=[today_str, yesterday_str])
-                        print(f"[MailerScheduler] Old data purged. Keeping: {today_str}, {yesterday_str}")
-                    except Exception as purge_exc:
-                        print(f"[MailerScheduler] Purge failed (non-critical): {purge_exc}")
+            if cfg.get("last_attempt_date") == day:
+                await asyncio.sleep(5)
+                continue
+            # Mark before making a network request to avoid duplicate sends after restart.
+            with mailer_service.lock:
+                mailer_service.config["last_attempt_date"] = day
+                mailer_service.config["last_status"] = f"Attempted at {stamp:%Y-%m-%d %H:%M:%S}"
+                mailer_service._save_config(mailer_service.config)
+            ok = False
+            if (stamp - target).total_seconds() > 45:
+                outcome = "Skipped: scheduled time was missed"
+            elif not cfg.get("enabled") or not cfg.get("recipients"):
+                outcome = "Skipped: automatic email disabled or no recipients"
+            elif not await asyncio.to_thread(mailer_service.can_reach_provider):
+                outcome = "Skipped: email provider unavailable (offline)"
             else:
-                print("[MailerScheduler] Skipping automated delivery: email service is disabled or has no recipients.")
-
-            # Pause to ensure we cross beyond the current second
+                hour, minute, _ = parse_schedule_time(norm_time)
+                summary = await asyncio.to_thread(audit_store.get_rolling_24h_summary, hour, minute)
+                pdf = await asyncio.to_thread(reporting_module.generate_daily_pdf, day, summary)
+                ok, message = await asyncio.to_thread(mailer_service.send_pdf_email, pdf, day)
+                outcome = "Delivered" if ok else f"Failed: {message}"
+            with mailer_service.lock:
+                if ok:
+                    mailer_service.config["last_sent_at"] = stamp.strftime("%Y-%m-%d %H:%M:%S")
+                mailer_service.config["last_status"] = f"{stamp:%Y-%m-%d %H:%M:%S} — {outcome}"
+                mailer_service._save_config(mailer_service.config)
+            print(f"[MailerScheduler] {outcome}")
             await asyncio.sleep(5)
-
         except asyncio.CancelledError:
-            print("[MailerScheduler] Background scheduler task cancelled.")
             break
         except Exception as exc:
-            print(f"[MailerScheduler] Unexpected error in scheduler: {exc}")
+            print(f"[MailerScheduler] Unexpected error: {exc}")
             await asyncio.sleep(10)

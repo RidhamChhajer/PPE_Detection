@@ -1,5 +1,6 @@
 import threading
 import time
+import uuid
 from collections import deque
 from datetime import datetime
 
@@ -7,7 +8,8 @@ import cv2
 import numpy as np
 
 from app.cameras import CameraPool, frame_rate
-from app.config import ROOT, VIEWS
+from app.config import VIEWS
+from app.paths import VIOLATION_DIR
 from app.inference import annotate, associate_ppe_to_persons, jpeg, summarize
 from app.audit import audit_store
 
@@ -37,7 +39,7 @@ class Runtime:
         self.empty = placeholder("Camera preview will appear here")
 
         # Violation snapshot storage & single-pass tracking state
-        self.violation_dir = ROOT / "config" / "violations"
+        self.violation_dir = VIOLATION_DIR
         self.violation_dir.mkdir(parents=True, exist_ok=True)
         self.captured_in_pass = {}       # track_id -> timestamp captured during current pass
         self.track_last_seen = {}        # track_id -> timestamp last seen in frame
@@ -204,9 +206,7 @@ class Runtime:
                                 with self.lock:
                                     self.all_violator_track_ids.add(tid)
                                     # Single pass check: capture ONLY ONCE while this worker is in frame
-                                    if tid not in self.captured_in_pass:
-                                        self.captured_in_pass[tid] = now_ts
-                                        should_capture = True
+                                    should_capture = tid not in self.captured_in_pass
 
                                 if should_capture:
                                     # Save annotated snapshot
@@ -224,28 +224,36 @@ class Runtime:
                                         2,
                                         cv2.LINE_AA,
                                     )
-                                    filename = f"violation_{dt_now.strftime('%Y%m%d_%H%M%S')}_worker_{tid}_{view}.jpg"
+                                    filename = f"violation_{dt_now.strftime('%Y%m%d_%H%M%S')}_worker_{tid}_{uuid.uuid4().hex[:8]}.jpg"
                                     filepath = self.violation_dir / filename
                                     try:
-                                        cv2.imwrite(str(filepath), annotated)
+                                        if not cv2.imwrite(str(filepath), annotated):
+                                            raise OSError("Camera snapshot could not be written")
                                     except Exception as exc_img:
                                         print(f"[Runtime] Could not write snapshot: {exc_img}")
-
-                                    # Record to audit database with worker_id and image_filename
-                                    audit_store.record(
-                                        view=view,
-                                        summary=summarize(detections),
-                                        detections=detections,
-                                        timestamp=now_ts,
-                                        worker_id=tid,
-                                        image_filename=filename,
-                                    )
+                                        filepath.unlink(missing_ok=True)
+                                    else:
+                                        person_detections = p["ppe_items"]
+                                        recorded = audit_store.record(
+                                            view=view,
+                                            summary=summarize(person_detections),
+                                            detections=person_detections,
+                                            timestamp=now_ts,
+                                            worker_id=tid,
+                                            image_filename=filename,
+                                        )
+                                        if recorded:
+                                            with self.lock:
+                                                self.captured_in_pass[tid] = now_ts
+                                        else:
+                                            filepath.unlink(missing_ok=True)
                             elif not p["is_violator"] and tid is not None:
                                 # Record compliant worker inspection (throttled by audit_store)
+                                person_detections = p["ppe_items"]
                                 audit_store.record(
                                     view=view,
-                                    summary=summarize(detections),
-                                    detections=detections,
+                                    summary=summarize(person_detections),
+                                    detections=person_detections,
                                     timestamp=now_ts,
                                     worker_id=tid,
                                 )

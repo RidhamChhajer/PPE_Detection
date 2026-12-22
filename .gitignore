@@ -26,3 +26,10 @@ models/installation.json
 .codex/
 .agents/
 *.pt
+dist/
+backups/
+updates/
+active_models.json
+launcher.lock
+*.pem
+*.key

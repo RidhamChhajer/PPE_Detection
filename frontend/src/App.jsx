@@ -6,10 +6,13 @@ import {
   ImagePlay,
   LayoutDashboard,
   Settings,
+  LogOut,
+  RefreshCw,
 } from "lucide-react";
 import { ShieldCheckLogo } from "./components/icons";
 import Live from "./Live";
 import { TestMedia, Dashboard, SettingsPage } from "./OperatorPages";
+import ReleaseCenter from "./ReleaseCenter";
 import { request, defaults } from "./api";
 import "./App.css";
 import "./Workspace.css";
@@ -18,6 +21,7 @@ const pages = {
   test: "Test media",
   dashboard: "Daily Dashboard",
   settings: "Settings",
+  updates: "Software & Data",
 };
 const route = () =>
   Object.hasOwn(pages, location.hash.slice(1))
@@ -37,6 +41,7 @@ export default function App() {
     [toast, setToast] = useState("");
   const [settingsKey, setSettingsKey] = useState(0);
   const dialog = useRef(null),
+    exitDialog = useRef(null),
     pending = useRef(null),
     previousFocus = useRef(null),
     main = useRef(null),
@@ -183,6 +188,17 @@ export default function App() {
     pending.current = null;
     previousFocus.current?.focus();
   };
+  const exitApplication = async () => {
+    try {
+      await request("/api/application/exit", { method: "POST" });
+      exitDialog.current.close();
+      setConnected(false);
+      setStatus(null);
+      notify("Application stopped. You can close this tab.");
+    } catch (err) {
+      notify(err.message);
+    }
+  };
   return (
     <div className={`workspace ${expanded ? "nav-expanded" : ""}`}>
       <a
@@ -218,6 +234,7 @@ export default function App() {
             [ImagePlay, "test"],
             [LayoutDashboard, "dashboard"],
             [Settings, "settings"],
+            [RefreshCw, "updates"],
           ].map(([Icon, id]) => (
             <a
               key={id}
@@ -235,6 +252,10 @@ export default function App() {
             </a>
           ))}
         </nav>
+        <button className="nav-toggle" aria-label="Exit application" title="Exit application" onClick={() => exitDialog.current.showModal()}>
+          <LogOut size={22} />
+          {expanded && <span>Exit</span>}
+        </button>
       </aside>
       <main id="main-content" ref={main} tabIndex={-1}>
         {page === "live" ? (
@@ -269,6 +290,8 @@ export default function App() {
                 connected={connected && !!status}
                 notify={notify}
               />
+            ) : page === "updates" ? (
+              <ReleaseCenter connected={connected && !!status} running={status?.running} />
             ) : (
               <SettingsPage
                 key={settingsKey}
@@ -322,6 +345,15 @@ export default function App() {
           >
             Discard changes
           </button>
+        </div>
+      </dialog>
+      <dialog ref={exitDialog} className="unsaved-dialog" aria-labelledby="exit-title">
+        <h2 id="exit-title">Exit PPE Detection?</h2>
+        <p>{status?.running ? "Detection is currently active. Stop monitoring and close the application?" : "Shut down the local application?"}</p>
+        <div className="button-row">
+          <button className="ui-button primary" onClick={exitApplication}>Stop &amp; Exit</button>
+          {status?.running && <button className="ui-button" onClick={() => { exitDialog.current.close(); notify("Monitoring continues. You can close this browser tab."); }}>Keep monitoring running</button>}
+          <button className="ui-button" onClick={() => exitDialog.current.close()}>Cancel</button>
         </div>
       </dialog>
     </div>

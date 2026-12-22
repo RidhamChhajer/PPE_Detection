@@ -9,7 +9,8 @@ import cv2
 import av
 from PIL import Image
 
-from app.config import ROOT, VIEWS
+from app.config import VIEWS
+from app.paths import SCRATCH_DIR
 from app.inference import annotate, jpeg, summarize
 
 MAX_EXPORT_BYTES = 1024 * 1024 * 1024
@@ -26,7 +27,7 @@ def detection_views(view):
 class MediaTest:
     def __init__(self, detector, store, output_dir=None):
         self.detector, self.store = detector, store
-        self.output_dir = output_dir or ROOT / "TEMPORARY" / "exports"
+        self.output_dir = output_dir or SCRATCH_DIR / "exports"
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
         self.thread = None

@@ -1,5 +1,6 @@
 import asyncio
 import shutil
+import os
 import tempfile
 import uuid
 from contextlib import asynccontextmanager
@@ -11,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from app.config import ConfigStore, ROOT, Settings, VIEWS
+from app.paths import SCRATCH_DIR, VIOLATION_DIR
 from app.cameras import camera_catalog
 from app.inference import Detector
 from app.media import MediaTest, detection_views
@@ -32,7 +34,7 @@ def create_app(
     store = store or ConfigStore()
     detector = detector or Detector()
     runtime = runtime or Runtime(store, detector)
-    scratch_root = scratch_root or ROOT / "TEMPORARY"
+    scratch_root = scratch_root or SCRATCH_DIR
     media = MediaTest(detector, store, scratch_root / "exports")
     uploads = scratch_root / "uploads"
     capabilities = {}
@@ -57,19 +59,29 @@ def create_app(
                 stale.unlink(missing_ok=True)
             except PermissionError:
                 pass
-        scheduler_task = None
+        tasks = []
         if initialize:
             await asyncio.to_thread(detector.load)
             try:
                 from app.audit import audit_store
                 from app import reporting
                 from app.mailer import daily_scheduler_loop
-                scheduler_task = asyncio.create_task(daily_scheduler_loop(audit_store, reporting))
+                async def retention_loop():
+                    while True:
+                        try:
+                            await asyncio.to_thread(audit_store.purge_expired)
+                        except Exception as exc:
+                            print(f"[Retention] Cleanup failed: {exc}")
+                        await asyncio.sleep(3600)
+
+                tasks.append(asyncio.create_task(retention_loop()))
+                tasks.append(asyncio.create_task(daily_scheduler_loop(audit_store, reporting)))
             except Exception as exc:
                 print(f"[Server] Could not initialize scheduler: {exc}")
         yield
-        if scheduler_task:
-            scheduler_task.cancel()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await asyncio.to_thread(media.stop, True)
         await asyncio.to_thread(runtime.stop)
 
@@ -211,7 +223,7 @@ def create_app(
                 )
         if media.snapshot()["state"] == "running":
             raise HTTPException(409, "Stop the current test before uploading another file.")
-        if shutil.disk_usage(ROOT).free < MAX_UPLOAD * 2:
+        if shutil.disk_usage(scratch_root).free < MAX_UPLOAD * 2:
             raise HTTPException(507, "Not enough free disk space for a temporary media test.")
         uploads.mkdir(parents=True, exist_ok=True)
         path = uploads / f"ppe-{uuid.uuid4().hex}{suffix}"
@@ -368,15 +380,96 @@ def create_app(
 
     @app.get("/api/violations/images/{filename}")
     def get_violation_image(filename: str):
-        violation_dir = (ROOT / "config" / "violations").resolve()
+        violation_dir = VIOLATION_DIR.resolve()
         file_path = (violation_dir / filename).resolve()
-        if not file_path.is_file() or not str(file_path).startswith(str(violation_dir)):
+        if not file_path.is_file() or file_path.parent != violation_dir:
             raise HTTPException(404, "Violation image snapshot not found")
         return FileResponse(file_path, media_type="image/jpeg")
 
     @app.get("/api/health")
     def health():
-        return {"application": "ppe-guard", "status": "ready"}
+        models = {view: view in detector.models for view in VIEWS}
+        tracking = getattr(detector, "person_model", None) is not None
+        return {"application": "ppe-guard", "status": "ready", "models": models,
+                "person_tracking": tracking, "inference_ready": all(models.values()) and tracking,
+                "gpu": detector.gpu, "graceful_shutdown": hasattr(app.state, "request_shutdown")}
+
+    @app.post("/api/application/exit")
+    async def exit_application():
+        shutdown = getattr(app.state, "request_shutdown", None)
+        if shutdown is None:
+            raise HTTPException(409, "Exit using the Windows launcher or stop the service manually.")
+        try:
+            await asyncio.to_thread(media.stop, True)
+            await asyncio.to_thread(runtime.stop)
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc))
+        shutdown()
+        return {"message": "Application is shutting down"}
+
+    @app.post("/api/data/backup")
+    def backup_data():
+        from app.audit import audit_store
+        from app.data_management import create_backup
+        with runtime.lifecycle:
+            if runtime.running or media.snapshot()["state"] == "running":
+                raise HTTPException(409, "Stop monitoring and media tests before creating a backup.")
+            with audit_store.lock:
+                archive = create_backup()
+        return {"message": "Backup saved", "filename": archive.name}
+
+    @app.get("/api/data/backup/{filename}")
+    def download_backup(filename: str):
+        from app.paths import BACKUP_DIR
+        if Path(filename).name != filename or not filename.startswith("ppe-backup-") or not filename.endswith(".zip"):
+            raise HTTPException(404, "Backup not found")
+        archive = BACKUP_DIR / filename
+        if not archive.is_file():
+            raise HTTPException(404, "Backup not found")
+        return FileResponse(archive, filename=filename, media_type="application/zip")
+
+    @app.get("/api/updates/installed")
+    def installed_versions():
+        from app.updates import installed_release
+        return installed_release()
+
+    @app.get("/api/updates/check")
+    def available_updates():
+        from app.updates import check_updates
+        try:
+            return check_updates()
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            raise HTTPException(503, str(exc))
+
+    @app.post("/api/updates/models")
+    def update_models(names: list[str]):
+        from app.updates import apply_models
+        with runtime.lifecycle:
+            if runtime.running or media.snapshot()["state"] == "running":
+                raise HTTPException(409, "Stop detection and media tests before updating models.")
+            try:
+                return apply_models(detector, names)
+            except (OSError, ValueError, RuntimeError, KeyError) as exc:
+                raise HTTPException(400, str(exc))
+
+    @app.post("/api/updates/application")
+    async def update_application():
+        from app.updates import stage_application
+        shutdown = getattr(app.state, "request_shutdown", None)
+        if shutdown is None or os.name != "nt":
+            raise HTTPException(409, "Application updates require the installed Windows launcher.")
+        if runtime.running or media.snapshot()["state"] == "running":
+            raise HTTPException(409, "Stop detection and media tests before updating the application.")
+        try:
+            installer = await asyncio.to_thread(stage_application)
+            with runtime.lifecycle:
+                if runtime.running or media.snapshot()["state"] == "running":
+                    raise HTTPException(409, "Monitoring started while updating. Stop it and retry.")
+                os.startfile(installer)
+                shutdown()
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            raise HTTPException(400, str(exc))
+        return {"message": "Verified installer opened. Confirm the Windows installation prompt."}
 
     @app.get("/")
     def index():

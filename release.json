@@ -1,0 +1,10 @@
+{
+  "app_version": "1.0.1",
+  "model_versions": {
+    "upper": "1.0.0",
+    "lower": "1.0.0",
+    "person": "1.0.0"
+  },
+  "manifest_url": "https://github.com/RidhamChhajer/PPE_Detection/releases/latest/download/update_manifest.json",
+  "manifest_public_key": "+eQO5cm4/4DK/vNKgX4VQ4T0131dTFZganZQXyPs5ek="
+}
